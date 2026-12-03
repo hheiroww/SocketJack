@@ -463,6 +463,8 @@ foreach (DirectoryHashFile file in manifest.Files)
 
 ## FTP Server
 
+Anonymous login requires explicit opt-in. Set `RequireTls` and provide a server certificate to require TLS for authentication and file transfers. Active and passive data connections are restricted to the address used by the control connection. Each account root uses ordinary files and directories.
+
 ```cs
 using SocketJack.Net;
 

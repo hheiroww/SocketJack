@@ -69,11 +69,12 @@ namespace SocketJack.Net {
     public sealed class FtpClient : IDisposable {
         private System.Net.Sockets.TcpClient _tcp;
         private Stream _controlStream;
-        private StreamReader _reader;
+        private FtpControlReader _reader;
         private StreamWriter _writer;
         private string _host;
         private int _port;
         private FtpSecurityMode _securityMode;
+        private bool _protectData;
         private bool _disposed;
         private readonly Encoding _encoding;
 
@@ -94,6 +95,7 @@ namespace SocketJack.Net {
             _host = host ?? throw new ArgumentNullException(nameof(host));
             _port = port;
             _securityMode = securityMode;
+            _protectData = false;
 
             _tcp = new System.Net.Sockets.TcpClient();
             await _tcp.ConnectAsync(host, port).ConfigureAwait(false);
@@ -111,8 +113,11 @@ namespace SocketJack.Net {
                     throw new InvalidOperationException("FTP server rejected AUTH TLS: " + auth);
                 await UpgradeControlToTlsAsync(cancellationToken).ConfigureAwait(false);
                 CreateTextPipes();
-                await SendCommandAsync("PBSZ 0", cancellationToken).ConfigureAwait(false);
-                await SendCommandAsync("PROT P", cancellationToken).ConfigureAwait(false);
+            }
+            if (_securityMode != FtpSecurityMode.None) {
+                await ExpectCompletionAsync("PBSZ 0", cancellationToken).ConfigureAwait(false);
+                await ExpectCompletionAsync("PROT P", cancellationToken).ConfigureAwait(false);
+                _protectData = true;
             }
 
             var user = await SendCommandAsync("USER " + userName, cancellationToken).ConfigureAwait(false);
@@ -131,6 +136,12 @@ namespace SocketJack.Net {
 
         public async Task<FtpReply> SendCommandAsync(string command, CancellationToken cancellationToken = default) {
             ThrowIfDisposed();
+            if (command == null) throw new ArgumentNullException(nameof(command));
+            if (command.Contains('\r') || command.Contains('\n'))
+                throw new ArgumentException("An FTP command must be a single line.", nameof(command));
+            if (command.Length > FtpControlReader.MaximumLineLength)
+                throw new ArgumentException("FTP control line is too long.", nameof(command));
+            cancellationToken.ThrowIfCancellationRequested();
             await _writer.WriteLineAsync(command).ConfigureAwait(false);
             return await ReadReplyAsync(cancellationToken).ConfigureAwait(false);
         }
@@ -289,29 +300,37 @@ namespace SocketJack.Net {
 
         private async Task<Stream> OpenPassiveDataStreamAsync(string command, bool extended, CancellationToken cancellationToken) {
             var reply = await SendCommandAsync(extended ? "EPSV" : "PASV", cancellationToken).ConfigureAwait(false);
-            if (!reply.PositiveCompletion && extended)
+            if (!reply.PositiveCompletion && extended) {
+                extended = false;
                 reply = await SendCommandAsync("PASV", cancellationToken).ConfigureAwait(false);
+            }
             if (!reply.PositiveCompletion)
                 throw new InvalidOperationException("FTP passive mode failed: " + reply);
 
             var endpoint = extended ? ParseEpsv(reply.Message) : ParsePasv(reply.Message);
-            var dataTcp = new System.Net.Sockets.TcpClient();
-            await dataTcp.ConnectAsync(endpoint.Address, endpoint.Port).ConfigureAwait(false);
-            var preliminary = await SendCommandAsync(command, cancellationToken).ConfigureAwait(false);
-            if (!preliminary.PositivePreliminary && !preliminary.PositiveCompletion)
-                throw new InvalidOperationException("FTP transfer failed: " + preliminary);
-            return dataTcp.GetStream();
+            var dataTcp = new System.Net.Sockets.TcpClient(endpoint.AddressFamily);
+            try {
+                await dataTcp.ConnectAsync(endpoint.Address, endpoint.Port).ConfigureAwait(false);
+                var preliminary = await SendCommandAsync(command, cancellationToken).ConfigureAwait(false);
+                if (!preliminary.PositivePreliminary && !preliminary.PositiveCompletion)
+                    throw new InvalidOperationException("FTP transfer failed: " + preliminary);
+                return await ProtectDataStreamAsync(dataTcp.GetStream()).ConfigureAwait(false);
+            } catch {
+                dataTcp.Dispose();
+                throw;
+            }
         }
 
         private async Task<Stream> OpenActiveDataStreamAsync(string command, CancellationToken cancellationToken) {
-            var local = (IPEndPoint)_tcp.Client.LocalEndPoint;
-            var listener = new TcpListener(local.Address, 0);
+            var local = FtpDataPeer.Normalize(((IPEndPoint)_tcp.Client.LocalEndPoint).Address);
+            var listener = new TcpListener(local, 0);
             listener.Start(1);
             try {
                 var ep = (IPEndPoint)listener.LocalEndpoint;
                 string activeCommand;
                 if (DataConnectionMode == FtpDataConnectionMode.ExtendedActive) {
-                    activeCommand = "EPRT |1|" + ep.Address + "|" + ep.Port + "|";
+                    int family = ep.AddressFamily == AddressFamily.InterNetworkV6 ? 2 : 1;
+                    activeCommand = "EPRT |" + family + "|" + ep.Address + "|" + ep.Port + "|";
                 } else {
                     var bytes = ep.Address.GetAddressBytes();
                     activeCommand = "PORT " + string.Join(",", bytes.Select(b => b.ToString(CultureInfo.InvariantCulture)).Concat(new[] { (ep.Port / 256).ToString(CultureInfo.InvariantCulture), (ep.Port % 256).ToString(CultureInfo.InvariantCulture) }));
@@ -321,7 +340,14 @@ namespace SocketJack.Net {
                 if (!preliminary.PositivePreliminary && !preliminary.PositiveCompletion)
                     throw new InvalidOperationException("FTP transfer failed: " + preliminary);
                 var accepted = await listener.AcceptTcpClientAsync().ConfigureAwait(false);
-                return accepted.GetStream();
+                try {
+                    if (!FtpDataPeer.Matches(accepted.Client.RemoteEndPoint, _tcp.Client.RemoteEndPoint))
+                        throw new IOException("FTP server data connection did not match the control peer.");
+                    return await ProtectDataStreamAsync(accepted.GetStream()).ConfigureAwait(false);
+                } catch {
+                    accepted.Dispose();
+                    throw;
+                }
             } finally {
                 listener.Stop();
             }
@@ -340,6 +366,8 @@ namespace SocketJack.Net {
                 string endPrefix = code.ToString(CultureInfo.InvariantCulture) + " ";
                 string line;
                 do {
+                    if (reply.Lines.Count >= 128)
+                        throw new InvalidDataException("FTP reply contains too many control lines.");
                     line = await ReadLineAsync(cancellationToken).ConfigureAwait(false);
                     if (line == null)
                         throw new IOException("FTP control connection closed during multiline reply.");
@@ -351,8 +379,7 @@ namespace SocketJack.Net {
         }
 
         private async Task<string> ReadLineAsync(CancellationToken cancellationToken) {
-            cancellationToken.ThrowIfCancellationRequested();
-            return await _reader.ReadLineAsync().ConfigureAwait(false);
+            return await _reader.ReadLineAsync(cancellationToken).ConfigureAwait(false);
         }
 
         private async Task ExpectCompletionAsync(string command, CancellationToken cancellationToken) {
@@ -374,13 +401,26 @@ namespace SocketJack.Net {
         }
 
         private async Task UpgradeControlToTlsAsync(CancellationToken cancellationToken) {
-            var ssl = new SslStream(_controlStream, false, (sender, cert, chain, errors) => !ValidateServerCertificate || errors == SslPolicyErrors.None);
-            await ssl.AuthenticateAsClientAsync(_host).ConfigureAwait(false);
-            _controlStream = ssl;
+            cancellationToken.ThrowIfCancellationRequested();
+            _controlStream = await AuthenticateTlsStreamAsync(_controlStream).ConfigureAwait(false);
+        }
+
+        private Task<Stream> ProtectDataStreamAsync(Stream stream) =>
+            _protectData ? AuthenticateTlsStreamAsync(stream) : Task.FromResult(stream);
+
+        private async Task<Stream> AuthenticateTlsStreamAsync(Stream stream) {
+            var ssl = new SslStream(stream, false, (sender, cert, chain, errors) => !ValidateServerCertificate || errors == SslPolicyErrors.None);
+            try {
+                await ssl.AuthenticateAsClientAsync(_host, null, SslProtocols, checkCertificateRevocation: false).ConfigureAwait(false);
+                return ssl;
+            } catch {
+                ssl.Dispose();
+                throw;
+            }
         }
 
         private void CreateTextPipes() {
-            _reader = new StreamReader(_controlStream, _encoding, false, 4096, true);
+            _reader = new FtpControlReader(_controlStream, _encoding);
             _writer = new StreamWriter(_controlStream, _encoding, 4096, true) { NewLine = "\r\n", AutoFlush = true };
         }
 
@@ -398,10 +438,14 @@ namespace SocketJack.Net {
         private IPEndPoint ParsePasv(string message) {
             int start = message.IndexOf('(');
             int end = message.IndexOf(')', start + 1);
+            if (start < 0 || end < 0)
+                throw new InvalidDataException("Invalid FTP passive reply.");
             string[] parts = message.Substring(start + 1, end - start - 1).Split(',');
-            var address = IPAddress.Parse(string.Join(".", parts.Take(4)));
-            int port = int.Parse(parts[4], CultureInfo.InvariantCulture) * 256 + int.Parse(parts[5], CultureInfo.InvariantCulture);
-            return new IPEndPoint(address, port);
+            if (parts.Length != 6
+                || !byte.TryParse(parts[4], NumberStyles.None, CultureInfo.InvariantCulture, out byte high)
+                || !byte.TryParse(parts[5], NumberStyles.None, CultureInfo.InvariantCulture, out byte low))
+                throw new InvalidDataException("Invalid FTP passive data port.");
+            return new IPEndPoint(FtpDataPeer.Normalize(((IPEndPoint)_tcp.Client.RemoteEndPoint).Address), high * 256 + low);
         }
 
         private IPEndPoint ParseEpsv(string message) {
@@ -411,7 +455,7 @@ namespace SocketJack.Net {
             char delimiter = token[0];
             string[] parts = token.Split(delimiter);
             int port = int.Parse(parts[3], CultureInfo.InvariantCulture);
-            return new IPEndPoint(((IPEndPoint)_tcp.Client.RemoteEndPoint).Address, port);
+            return new IPEndPoint(FtpDataPeer.Normalize(((IPEndPoint)_tcp.Client.RemoteEndPoint).Address), port);
         }
 
         private static FtpListItem ParseMlsd(string line, string basePath) {
@@ -501,7 +545,7 @@ namespace SocketJack.Net {
     public sealed class FtpServerOptions {
         public string RootPath { get; set; } = Directory.GetCurrentDirectory();
         public IFtpAuthenticator Authenticator { get; set; }
-        public bool AllowAnonymous { get; set; } = true;
+        public bool AllowAnonymous { get; set; }
         public bool RequireTls { get; set; }
         public X509Certificate ServerCertificate { get; set; }
         public IPAddress PublicAddress { get; set; }
@@ -566,9 +610,10 @@ namespace SocketJack.Net {
         private readonly NetworkConnection _connection;
         private readonly FtpServerOptions _options;
         private Stream _stream;
-        private StreamReader _reader;
+        private FtpControlReader _reader;
         private StreamWriter _writer;
         private FtpUser _user;
+        private string _rootPath;
         private string _pendingUser;
         private string _cwd = "/";
         private FtpTransferType _type = FtpTransferType.Binary;
@@ -592,7 +637,11 @@ namespace SocketJack.Net {
                 await ReplyAsync(220, _options.ServerName + " ready.").ConfigureAwait(false);
                 string line;
                 while ((line = await _reader.ReadLineAsync().ConfigureAwait(false)) != null) {
-                    await HandleCommandAsync(line).ConfigureAwait(false);
+                    try {
+                        await HandleCommandAsync(line).ConfigureAwait(false);
+                    } catch (UnauthorizedAccessException) {
+                        await ReplyAsync(550, "Access denied.").ConfigureAwait(false);
+                    }
                 }
             } catch (ObjectDisposedException) {
                 if (!_quitRequested)
@@ -618,11 +667,11 @@ namespace SocketJack.Net {
             Log("<= " + FormatCommandForLog(command, arg));
 
             switch (command) {
-                case "USER": _pendingUser = arg; await ReplyAsync(331, "Password required.").ConfigureAwait(false); break;
+                case "USER": await UserAsync(arg).ConfigureAwait(false); break;
                 case "PASS": await PasswordAsync(arg).ConfigureAwait(false); break;
                 case "AUTH": await AuthAsync(arg).ConfigureAwait(false); break;
                 case "PBSZ": await ReplyAsync(200, "PBSZ=0").ConfigureAwait(false); break;
-                case "PROT": _secureData = arg.Equals("P", StringComparison.OrdinalIgnoreCase); await ReplyAsync(200, "Protection level set.").ConfigureAwait(false); break;
+                case "PROT": await SetDataProtectionAsync(arg).ConfigureAwait(false); break;
                 case "FEAT": await ReplyMultilineAsync(211, new[] { "UTF8", "MLST type*;size*;modify*;", "MLSD", "REST STREAM", "SIZE", "MDTM", "MFMT", "EPSV", "EPRT", "AUTH TLS", "PBSZ", "PROT" }, "End").ConfigureAwait(false); break;
                 case "SYST": await ReplyAsync(215, "UNIX Type: L8").ConfigureAwait(false); break;
                 case "OPTS": await ReplyAsync(200, arg.ToUpperInvariant().StartsWith("UTF8") ? "UTF8 enabled." : "Option accepted.").ConfigureAwait(false); break;
@@ -666,26 +715,62 @@ namespace SocketJack.Net {
 
         private string _renameFrom;
 
+        private Task UserAsync(string userName) {
+            ResetLogin();
+            if (_options.RequireTls && !(_stream is SslStream))
+                return ReplyAsync(522, "TLS is required before login.");
+            _pendingUser = userName;
+            return ReplyAsync(331, "Password required.");
+        }
+
+        private void ResetLogin() {
+            _pendingUser = null;
+            _user = null;
+            _rootPath = null;
+            _cwd = "/";
+            _renameFrom = null;
+            _restartOffset = 0;
+            _activeEndpoint = null;
+            StopPassive();
+        }
+
         private async Task PasswordAsync(string password) {
+            if (_options.RequireTls && !(_stream is SslStream)) {
+                await ReplyAsync(522, "TLS is required before login.").ConfigureAwait(false);
+                return;
+            }
+            if (string.IsNullOrEmpty(_pendingUser)) {
+                await ReplyAsync(503, "Send USER before PASS.").ConfigureAwait(false);
+                return;
+            }
+
             var auth = _options.Authenticator;
+            FtpUser user = null;
             if (auth == null) {
                 if (_options.AllowAnonymous && string.Equals(_pendingUser, "anonymous", StringComparison.OrdinalIgnoreCase)) {
-                    _user = new FtpUser { UserName = "anonymous", RootPath = _options.RootPath, IsAnonymous = true, CanWrite = false, CanDelete = false, CanCreateDirectory = false };
+                    user = new FtpUser { UserName = "anonymous", RootPath = _options.RootPath, IsAnonymous = true, CanWrite = false, CanDelete = false, CanCreateDirectory = false };
                 }
             } else {
-                _user = await auth.AuthenticateAsync(_pendingUser, password, CancellationToken.None).ConfigureAwait(false);
+                user = await auth.AuthenticateAsync(_pendingUser, password, CancellationToken.None).ConfigureAwait(false);
             }
-            if (_user == null) {
+            if (user == null || (user.IsAnonymous && !_options.AllowAnonymous)) {
                 await ReplyAsync(530, "Authentication failed.").ConfigureAwait(false);
                 return;
             }
-            if (string.IsNullOrWhiteSpace(_user.RootPath))
-                _user.RootPath = _options.RootPath;
-            Directory.CreateDirectory(_user.RootPath);
+            string root = Path.GetFullPath(string.IsNullOrWhiteSpace(user.RootPath) ? _options.RootPath : user.RootPath);
+            EnsureUnlinkedPath(root);
+            Directory.CreateDirectory(root);
+            _rootPath = root;
+            _user = user;
+            _pendingUser = null;
             await ReplyAsync(230, "Login successful.").ConfigureAwait(false);
         }
 
         private async Task AuthAsync(string arg) {
+            if (_stream is SslStream) {
+                await ReplyAsync(503, "TLS is already active.").ConfigureAwait(false);
+                return;
+            }
             if (!arg.Equals("TLS", StringComparison.OrdinalIgnoreCase) && !arg.Equals("SSL", StringComparison.OrdinalIgnoreCase)) {
                 await ReplyAsync(504, "Unsupported AUTH type.").ConfigureAwait(false);
                 return;
@@ -694,11 +779,30 @@ namespace SocketJack.Net {
                 await ReplyAsync(454, "TLS unavailable.").ConfigureAwait(false);
                 return;
             }
+            ResetLogin();
             await ReplyAsync(234, "Starting TLS.").ConfigureAwait(false);
             var ssl = new SslStream(_stream, false);
-            ssl.AuthenticateAsServer(_options.ServerCertificate, false, SslProtocols.Tls12, false);
-            _stream = ssl;
-            CreatePipes();
+            try {
+                await ssl.AuthenticateAsServerAsync(_options.ServerCertificate, false, SslProtocols.Tls12, false).ConfigureAwait(false);
+                _stream = ssl;
+                CreatePipes();
+            } catch {
+                ssl.Dispose();
+                throw;
+            }
+        }
+
+        private Task SetDataProtectionAsync(string level) {
+            if (!(_stream is SslStream))
+                return ReplyAsync(503, "TLS is required before setting data protection.");
+            if (level.Equals("P", StringComparison.OrdinalIgnoreCase) && _options.ServerCertificate != null) {
+                _secureData = true;
+            } else if (level.Equals("C", StringComparison.OrdinalIgnoreCase) && !_options.RequireTls) {
+                _secureData = false;
+            } else {
+                return ReplyAsync(536, "Requested data protection level is unavailable.");
+            }
+            return ReplyAsync(200, "Protection level set.");
         }
 
         private Task RequireLoginAsync(Func<Task> action) {
@@ -718,8 +822,14 @@ namespace SocketJack.Net {
         }
 
         private async Task StartPassiveAsync() {
-            StartPassiveListener(out var ep);
             var address = _options.PublicAddress ?? ((IPEndPoint)_connection.Socket.LocalEndPoint).Address;
+            if (address.IsIPv4MappedToIPv6)
+                address = address.MapToIPv4();
+            if (address.AddressFamily != AddressFamily.InterNetwork) {
+                await ReplyAsync(522, "Use EPSV for IPv6.").ConfigureAwait(false);
+                return;
+            }
+            StartPassiveListener(out var ep);
             var bytes = address.GetAddressBytes();
             await ReplyAsync(227, "Entering Passive Mode (" + string.Join(",", bytes.Select(b => b.ToString(CultureInfo.InvariantCulture))) + "," + (ep.Port / 256) + "," + (ep.Port % 256) + ").").ConfigureAwait(false);
         }
@@ -731,12 +841,15 @@ namespace SocketJack.Net {
 
         private void StartPassiveListener(out IPEndPoint ep) {
             StopPassive();
+            var localAddress = ((IPEndPoint)_connection.Socket.LocalEndPoint).Address;
+            if (localAddress.IsIPv4MappedToIPv6)
+                localAddress = localAddress.MapToIPv4();
             int attempts = Math.Max(1, _options.PassivePortEnd - _options.PassivePortStart + 1);
             Exception last = null;
             for (int i = 0; i < attempts; i++) {
                 int port = _server.NextPassivePort();
                 try {
-                    _passiveListener = new TcpListener(IPAddress.Any, port);
+                    _passiveListener = new TcpListener(localAddress, port);
                     _passiveListener.Start(1);
                     ep = (IPEndPoint)_passiveListener.LocalEndpoint;
                     _activeEndpoint = null;
@@ -751,28 +864,37 @@ namespace SocketJack.Net {
 
         private Task SetActiveAsync(string arg) {
             var parts = arg.Split(',');
-            if (parts.Length != 6)
+            if (parts.Length != 6
+                || !IPAddress.TryParse(string.Join(".", parts.Take(4)), out var address)
+                || !byte.TryParse(parts[4], NumberStyles.None, CultureInfo.InvariantCulture, out byte high)
+                || !byte.TryParse(parts[5], NumberStyles.None, CultureInfo.InvariantCulture, out byte low))
                 return ReplyAsync(501, "Bad PORT syntax.");
-            var address = IPAddress.Parse(string.Join(".", parts.Take(4)));
-            int port = int.Parse(parts[4], CultureInfo.InvariantCulture) * 256 + int.Parse(parts[5], CultureInfo.InvariantCulture);
-            _activeEndpoint = new IPEndPoint(address, port);
-            StopPassive();
-            Log("Active data endpoint set to " + _activeEndpoint + ".");
-            return ReplyAsync(200, "Active data connection accepted.");
+            return SetActiveEndpointAsync(address, high * 256 + low);
         }
 
         private Task SetExtendedActiveAsync(string arg) {
-            char delimiter = arg[0];
-            var parts = arg.Split(delimiter);
-            if (parts.Length < 4)
+            var parts = arg.Length == 0 ? Array.Empty<string>() : arg.Split(arg[0]);
+            if (parts.Length != 5 || parts[4].Length != 0
+                || !IPAddress.TryParse(parts[2], out var address)
+                || parts[1] != (address.AddressFamily == AddressFamily.InterNetworkV6 ? "2" : "1")
+                || !ushort.TryParse(parts[3], NumberStyles.None, CultureInfo.InvariantCulture, out ushort port))
                 return ReplyAsync(501, "Bad EPRT syntax.");
-            _activeEndpoint = new IPEndPoint(IPAddress.Parse(parts[2]), int.Parse(parts[3], CultureInfo.InvariantCulture));
+            return SetActiveEndpointAsync(address, port);
+        }
+
+        private Task SetActiveEndpointAsync(IPAddress address, int port) {
             StopPassive();
-            Log("Extended active data endpoint set to " + _activeEndpoint + ".");
-            return ReplyAsync(200, "Extended active data connection accepted.");
+            _activeEndpoint = null;
+            var endpoint = new IPEndPoint(address, port);
+            if (port < 1024 || !FtpDataPeer.Matches(endpoint, _connection.Socket.RemoteEndPoint))
+                return ReplyAsync(501, "Data endpoint must match the control peer and use an unprivileged port.");
+            _activeEndpoint = endpoint;
+            Log("Active data endpoint set to " + endpoint + ".");
+            return ReplyAsync(200, "Active data connection accepted.");
         }
 
         private async Task ListAsync(string path, bool machineReadable) {
+            if (!_user.CanRead) { await ReplyAsync(550, "Read denied.").ConfigureAwait(false); return; }
             string resolved = ResolvePath(string.IsNullOrWhiteSpace(path) ? _cwd : path);
             if (!Directory.Exists(resolved)) {
                 await ReplyAsync(550, "Directory not found.").ConfigureAwait(false);
@@ -780,20 +902,25 @@ namespace SocketJack.Net {
             }
             await WithDataStreamAsync(async data => {
                 using (var writer = new StreamWriter(data, _options.Encoding, 4096, true) { NewLine = "\r\n" }) {
-                    foreach (var dir in Directory.GetDirectories(resolved))
-                        await writer.WriteLineAsync(machineReadable ? ToMlsd(dir, true) : ToUnixList(dir, true)).ConfigureAwait(false);
-                    foreach (var file in Directory.GetFiles(resolved))
-                        await writer.WriteLineAsync(machineReadable ? ToMlsd(file, false) : ToUnixList(file, false)).ConfigureAwait(false);
+                    foreach (var entry in Directory.EnumerateFileSystemEntries(resolved)) {
+                        var attributes = File.GetAttributes(entry);
+                        if ((attributes & FileAttributes.ReparsePoint) != 0) continue;
+                        bool directory = (attributes & FileAttributes.Directory) != 0;
+                        await writer.WriteLineAsync(machineReadable ? ToMlsd(entry, directory) : ToUnixList(entry, directory)).ConfigureAwait(false);
+                    }
                 }
             }).ConfigureAwait(false);
         }
 
         private async Task NameListAsync(string path) {
+            if (!_user.CanRead) { await ReplyAsync(550, "Read denied.").ConfigureAwait(false); return; }
             string resolved = ResolvePath(string.IsNullOrWhiteSpace(path) ? _cwd : path);
             await WithDataStreamAsync(async data => {
                 using (var writer = new StreamWriter(data, _options.Encoding, 4096, true) { NewLine = "\r\n" }) {
-                    foreach (var entry in Directory.EnumerateFileSystemEntries(resolved))
-                        await writer.WriteLineAsync(Path.GetFileName(entry)).ConfigureAwait(false);
+                    foreach (var entry in Directory.EnumerateFileSystemEntries(resolved)) {
+                        if ((File.GetAttributes(entry) & FileAttributes.ReparsePoint) == 0)
+                            await writer.WriteLineAsync(Path.GetFileName(entry)).ConfigureAwait(false);
+                    }
                 }
             }).ConfigureAwait(false);
         }
@@ -814,8 +941,11 @@ namespace SocketJack.Net {
         private async Task StoreAsync(string path, bool append, bool unique) {
             if (!_user.CanWrite) { await ReplyAsync(550, "Write denied.").ConfigureAwait(false); return; }
             string resolved = ResolvePath(path);
-            Directory.CreateDirectory(Path.GetDirectoryName(resolved));
+            string parent = Path.GetDirectoryName(resolved);
+            if (!Directory.Exists(parent) && !_user.CanCreateDirectory) { await ReplyAsync(550, "Create directory denied.").ConfigureAwait(false); return; }
             await WithDataStreamAsync(async data => {
+                EnsureUnlinkedPath(resolved);
+                Directory.CreateDirectory(parent);
                 using (var output = new FileStream(resolved, append ? FileMode.Append : FileMode.OpenOrCreate, FileAccess.Write, FileShare.None)) {
                     if (!append) output.SetLength(0);
                     if (_restartOffset > 0) output.Position = _restartOffset;
@@ -826,18 +956,21 @@ namespace SocketJack.Net {
         }
 
         private Task SizeAsync(string path) {
+            if (!_user.CanRead) return ReplyAsync(550, "Read denied.");
             string resolved = ResolvePath(path);
             if (!File.Exists(resolved)) return ReplyAsync(550, "File not found.");
             return ReplyAsync(213, new FileInfo(resolved).Length.ToString(CultureInfo.InvariantCulture));
         }
 
         private Task ModifiedAsync(string path) {
+            if (!_user.CanRead) return ReplyAsync(550, "Read denied.");
             string resolved = ResolvePath(path);
             if (!File.Exists(resolved) && !Directory.Exists(resolved)) return ReplyAsync(550, "Path not found.");
             return ReplyAsync(213, File.GetLastWriteTimeUtc(resolved).ToString("yyyyMMddHHmmss", CultureInfo.InvariantCulture));
         }
 
         private Task SetModifiedAsync(string arg) {
+            if (!_user.CanWrite) return ReplyAsync(550, "Write denied.");
             int space = arg.IndexOf(' ');
             if (space <= 0) return ReplyAsync(501, "Bad MFMT syntax.");
             string stamp = arg.Substring(0, space);
@@ -862,21 +995,30 @@ namespace SocketJack.Net {
 
         private Task RemoveDirectoryAsync(string path) {
             if (!_user.CanDelete) return ReplyAsync(550, "Delete denied.");
-            Directory.Delete(ResolvePath(path));
+            string resolved = ResolvePath(path);
+            if (Path.GetRelativePath(_rootPath, resolved) == ".") return ReplyAsync(550, "Cannot remove the root directory.");
+            Directory.Delete(resolved);
             return ReplyAsync(250, "Directory removed.");
         }
 
         private Task RenameFromAsync(string path) {
-            _renameFrom = ResolvePath(path);
+            _renameFrom = null;
+            if (!_user.CanWrite || !_user.CanDelete) return ReplyAsync(550, "Rename denied.");
+            string resolved = ResolvePath(path);
+            if (Path.GetRelativePath(_rootPath, resolved) == ".") return ReplyAsync(550, "Cannot rename the root directory.");
+            _renameFrom = resolved;
             return ReplyAsync(350, "Rename source accepted.");
         }
 
         private Task RenameToAsync(string path) {
-            if (string.IsNullOrWhiteSpace(_renameFrom)) return ReplyAsync(503, "RNFR required first.");
-            string to = ResolvePath(path);
-            if (File.Exists(_renameFrom)) File.Move(_renameFrom, to);
-            else Directory.Move(_renameFrom, to);
+            string from = _renameFrom;
             _renameFrom = null;
+            if (!_user.CanWrite || !_user.CanDelete) return ReplyAsync(550, "Rename denied.");
+            if (string.IsNullOrWhiteSpace(from)) return ReplyAsync(503, "RNFR required first.");
+            string to = ResolvePath(path);
+            EnsureUnlinkedPath(from);
+            if (File.Exists(from)) File.Move(from, to);
+            else Directory.Move(from, to);
             return ReplyAsync(250, "Rename successful.");
         }
 
@@ -887,6 +1029,10 @@ namespace SocketJack.Net {
         }
 
         private async Task WithDataStreamAsync(Func<Stream, Task> action, string completionSuffix = null) {
+            if (_options.RequireTls && !_secureData) {
+                await ReplyAsync(522, "Protected data connections are required.").ConfigureAwait(false);
+                return;
+            }
             await ReplyAsync(150, "Opening data connection.").ConfigureAwait(false);
             using (var data = await OpenDataStreamAsync().ConfigureAwait(false)) {
                 await action(data).ConfigureAwait(false);
@@ -897,40 +1043,80 @@ namespace SocketJack.Net {
         private async Task<Stream> OpenDataStreamAsync() {
             Stream stream;
             if (_passiveListener != null) {
-                var tcp = await _passiveListener.AcceptTcpClientAsync().ConfigureAwait(false);
+                System.Net.Sockets.TcpClient tcp;
+                try {
+                    tcp = await _passiveListener.AcceptTcpClientAsync().ConfigureAwait(false);
+                } finally {
+                    StopPassive();
+                }
+                if (!FtpDataPeer.Matches(tcp.Client.RemoteEndPoint, _connection.Socket.RemoteEndPoint)) {
+                    tcp.Dispose();
+                    throw new IOException("FTP data connection did not match the control peer.");
+                }
                 stream = tcp.GetStream();
-                Log("Passive data connection accepted from " + (tcp.Client?.RemoteEndPoint?.ToString() ?? "unknown") + ".");
-                StopPassive();
+                Log("Passive data connection accepted from " + tcp.Client.RemoteEndPoint + ".");
             } else if (_activeEndpoint != null) {
-                var tcp = new System.Net.Sockets.TcpClient();
-                await tcp.ConnectAsync(_activeEndpoint.Address, _activeEndpoint.Port).ConfigureAwait(false);
-                stream = tcp.GetStream();
-                Log("Active data connection opened to " + _activeEndpoint + ".");
+                var endpoint = _activeEndpoint;
+                _activeEndpoint = null;
+                var tcp = new System.Net.Sockets.TcpClient(endpoint.AddressFamily);
+                try {
+                    await tcp.ConnectAsync(endpoint.Address, endpoint.Port).ConfigureAwait(false);
+                    stream = tcp.GetStream();
+                    Log("Active data connection opened to " + endpoint + ".");
+                } catch {
+                    tcp.Dispose();
+                    throw;
+                }
             } else {
                 throw new InvalidOperationException("No FTP data connection mode selected.");
             }
-            if (_secureData && _options.ServerCertificate != null) {
+            if (_secureData) {
                 var ssl = new SslStream(stream, false);
-                ssl.AuthenticateAsServer(_options.ServerCertificate, false, SslProtocols.Tls12, false);
-                stream = ssl;
+                try {
+                    await ssl.AuthenticateAsServerAsync(_options.ServerCertificate, false, SslProtocols.Tls12, false).ConfigureAwait(false);
+                    stream = ssl;
+                } catch {
+                    ssl.Dispose();
+                    throw;
+                }
             }
             return stream;
         }
 
         private string ResolvePath(string path) {
-            if (string.IsNullOrWhiteSpace(path)) path = _cwd;
-            string combined = path.StartsWith("/", StringComparison.Ordinal) ? Path.Combine(_user.RootPath, path.TrimStart('/').Replace('/', Path.DirectorySeparatorChar)) : Path.Combine(_user.RootPath, _cwd.TrimStart('/').Replace('/', Path.DirectorySeparatorChar), path.Replace('/', Path.DirectorySeparatorChar));
-            string full = Path.GetFullPath(combined);
-            string root = Path.GetFullPath(_user.RootPath);
-            if (!full.StartsWith(root, StringComparison.OrdinalIgnoreCase))
+            if (string.IsNullOrWhiteSpace(path)) path = ".";
+            bool absolute = path.StartsWith("/", StringComparison.Ordinal);
+            string relative = path.TrimStart('/').Replace('/', Path.DirectorySeparatorChar);
+            if (Path.IsPathRooted(relative) || relative.IndexOf('\0') >= 0 ||
+                (Path.DirectorySeparatorChar == '\\' && relative.IndexOf(':') >= 0))
+                throw new UnauthorizedAccessException("Invalid FTP path.");
+
+            string current = absolute ? _rootPath : Path.Combine(_rootPath, _cwd.TrimStart('/').Replace('/', Path.DirectorySeparatorChar));
+            string full = Path.GetFullPath(Path.Combine(current, relative));
+            string root = _rootPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            string candidate = full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            if (!candidate.Equals(root, StringComparison.Ordinal) && !candidate.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.Ordinal))
                 throw new UnauthorizedAccessException("Path escapes FTP root.");
+            EnsureUnlinkedPath(full);
             return full;
         }
 
+        private static void EnsureUnlinkedPath(string path) {
+            for (string part = path; part != null; part = Path.GetDirectoryName(part)) {
+                try {
+                    if ((File.GetAttributes(part) & FileAttributes.ReparsePoint) != 0)
+                        throw new UnauthorizedAccessException("Linked paths are disabled in FTP roots.");
+                } catch (FileNotFoundException) {
+                    // An upload may create the final file.
+                } catch (DirectoryNotFoundException) {
+                    // A missing parent may be created after authorization.
+                }
+            }
+        }
+
         private string ToVirtualPath(string fullPath) {
-            string root = Path.GetFullPath(_user.RootPath).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
-            string relative = Path.GetFullPath(fullPath).StartsWith(root, StringComparison.OrdinalIgnoreCase) ? Path.GetFullPath(fullPath).Substring(root.Length) : string.Empty;
-            return "/" + relative.Replace(Path.DirectorySeparatorChar, '/').Trim('/');
+            string relative = Path.GetRelativePath(_rootPath, fullPath);
+            return relative == "." ? "/" : "/" + relative.Replace(Path.DirectorySeparatorChar, '/');
         }
 
         private static string ToMlsd(string path, bool directory) {
@@ -973,7 +1159,7 @@ namespace SocketJack.Net {
         }
 
         private void CreatePipes() {
-            _reader = new StreamReader(_stream, _options.Encoding, false, 4096, true);
+            _reader = new FtpControlReader(_stream, _options.Encoding);
             _writer = new StreamWriter(_stream, _options.Encoding, 4096, true) { NewLine = "\r\n", AutoFlush = true };
         }
 
@@ -987,6 +1173,42 @@ namespace SocketJack.Net {
             try { _reader?.Dispose(); } catch { }
             try { _writer?.Dispose(); } catch { }
         }
+    }
+
+    internal static class FtpDataPeer {
+        internal static bool Matches(EndPoint data, EndPoint control) =>
+            data is IPEndPoint dataIp && control is IPEndPoint controlIp &&
+            Normalize(dataIp.Address).Equals(Normalize(controlIp.Address));
+
+        internal static IPAddress Normalize(IPAddress address) => address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address;
+    }
+
+    internal sealed class FtpControlReader : IDisposable {
+        internal const int MaximumLineLength = 8192;
+        private readonly StreamReader _reader;
+        private readonly char[] _character = new char[1];
+
+        internal FtpControlReader(Stream stream, Encoding encoding) {
+            _reader = new StreamReader(stream, encoding, detectEncodingFromByteOrderMarks: false, bufferSize: 4096, leaveOpen: true);
+        }
+
+        internal async Task<string> ReadLineAsync(CancellationToken cancellationToken = default) {
+            var line = new StringBuilder();
+            while (await _reader.ReadAsync(_character.AsMemory(), cancellationToken).ConfigureAwait(false) != 0) {
+                char character = _character[0];
+                if (character == '\n') {
+                    if (line.Length > 0 && line[line.Length - 1] == '\r')
+                        line.Length--;
+                    return line.ToString();
+                }
+                if (line.Length == MaximumLineLength + 1 || (line.Length == MaximumLineLength && character != '\r'))
+                    throw new InvalidDataException("FTP control line is too long.");
+                line.Append(character);
+            }
+            return null;
+        }
+
+        public void Dispose() => _reader.Dispose();
     }
 
     public sealed class SftpClientOptions {
