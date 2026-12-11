@@ -19,7 +19,7 @@ namespace SocketJack.Serialization.Json {
         public JsonSerializer() {
             JsonOptions.Converters.Add(new TypeConverter());
             JsonOptions.Converters.Add(new ByteArrayConverter());
-#if NET6_0_OR_GREATER
+#if WINDOWS
             JsonOptions.Converters.Add(new BitmapConverter());
 #endif
         }

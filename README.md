@@ -28,13 +28,13 @@ SocketJack is a .NET networking library for sending typed objects, hosting HTTP 
 ## 📦 Install
 
 ```powershell
-dotnet add package SocketJack --version 2026.12.02.0
+dotnet add package SocketJack --version 2026.12.10.0
 ```
 
 | Package | Target | Purpose |
 |---|---|---|
-| **[SocketJack](https://www.nuget.org/packages/SocketJack/2026.12.2)** | .NET Standard 2.1 | Core networking library · **2026.12.02.0** |
-| **[SocketJack.WPF](https://www.nuget.org/packages/SocketJack.WPF/2026.12.2)** | Windows / WPF | Live control capture and remote input · **2026.12.02.0** |
+| **[SocketJack](https://www.nuget.org/packages/SocketJack/2026.12.10)** | .NET 11, .NET Standard 2.1 | Core networking library · **2026.12.10.0** |
+| **[SocketJack.WPF](https://www.nuget.org/packages/SocketJack.WPF/2026.12.10)** | Windows / WPF on .NET 11, 10, or 8 | Live control capture and remote input · **2026.12.10.0** |
 
 <details>
 <summary><strong>🚀 First connection — typed TCP messages</strong></summary>
@@ -67,11 +67,13 @@ Keep the host application running while connections are in use. Use matching ser
 
 </details>
 
-## 🆕 What's new in 2026.12.02.0
+## 🆕 What's new in 2026.12.10.0
 
-FTP confines each session to its account root, enforces read and write permissions across file operations, and binds data connections to the control peer. Anonymous login requires opt-in. Explicit FTPS protects credentials and file transfers.
+Core and WPF include native .NET 11 builds. Static directory indexes and ZIP downloads enforce file access rules, and HTTPS reverse proxies validate upstream certificates using platform trust. This release updates the .NET Standard build's System.Text.Json dependency for CVE-2026-128145. Applications on .NET 10 or 11 should use the serviced runtime for their target, starting at 10.0.16 or 11.0.1 respectively. [Microsoft security advisory](https://github.com/dotnet/runtime/security/advisories/GHSA-jhxf-6qff-p2jg)
 
 ### Previous releases
+
+FTP confines each session to its account root, enforces read and write permissions across file operations, and binds data connections to the control peer. Anonymous login requires opt-in. Explicit FTPS protects credentials and file transfers.
 
 The HTTP asset tool can combine explicitly ordered stylesheets into a single fingerprinted file for a shorter first-paint request path. See the [HTTP asset guide](tools/HttpAssets/README.md).
 
@@ -89,7 +91,7 @@ Hosts can register typed request handlers and fixed HTTPS or WSS connectors. Aut
 
 This release uses the date code **year.month.day.revision**. It includes the library features below; the install command above selects this exact version.
 
-Download the verified packages and SHA-256 checksums from [GitHub Releases](https://github.com/hheiroww/SocketJack/releases/tag/v2026.12.02.0), or browse both libraries in [GitHub Packages](https://github.com/hheiroww/SocketJack/packages).
+Download the verified packages and SHA-256 checksums from [GitHub Releases](https://github.com/hheiroww/SocketJack/releases/tag/v2026.12.10.0), or browse both libraries in [GitHub Packages](https://github.com/hheiroww/SocketJack/packages).
 
 `GetOnceAsync` and `SendOnceAsync` return a single response, including redirects, so applications can validate each destination before following it. Existing redirect-following methods keep their behavior.
 
@@ -330,7 +332,7 @@ Before packaging, restore audits direct and transitive dependencies. Known vulne
 
 ## 🛠️ Build and validate from source
 
-Use the .NET 10 SDK, with the .NET 8 runtime installed for the test projects. From the repository root:
+Use the .NET 11 SDK, with the .NET 8 runtime installed for compatibility tests. From the repository root:
 
 ```powershell
 dotnet build SocketJack/SocketJack.csproj -c Release -p:BuildPackage=false
@@ -338,7 +340,7 @@ dotnet test SocketJack.Tests/SocketJack.Tests.csproj -c Release -p:BuildPackage=
 dotnet test SocketJack.UdpReliable.Tests/SocketJack.UdpReliable.Tests.csproj -c Release -p:BuildPackage=false --filter "TestCategory!=LargeFile"
 ```
 
-The core targets .NET Standard 2.1. The WPF companion and WPF examples require Windows.
+The core targets .NET 11 and .NET Standard 2.1. The WPF companion and WPF examples require Windows.
 
 ## 📚 Documentation
 

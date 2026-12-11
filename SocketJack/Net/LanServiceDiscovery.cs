@@ -61,7 +61,7 @@ namespace SocketJack.Net {
                         if (!instance.EndsWith(suffix, StringComparison.OrdinalIgnoreCase) || record.Port == 0 ||
                             !host.EndsWith(".local", StringComparison.OrdinalIgnoreCase) || found.Count >= 128 && !found.ContainsKey(instance))
                             continue;
-                        var ips = records.OfType<AddressRecord>().Where(item => item.Name == record.Target)
+                        var ips = records.OfType<MeaMod.DNS.Model.AddressRecord>().Where(item => item.Name == record.Target)
                             .Select(item => item.Address).Distinct().Take(8).ToArray();
                         found[instance] = new LanServiceEndpoint(instance, host, record.Port, ips);
                     }

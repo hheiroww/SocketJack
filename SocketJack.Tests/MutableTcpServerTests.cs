@@ -5,6 +5,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
 using System.Net;
 using System.Net.Sockets;
@@ -562,6 +563,7 @@ namespace SocketJack.Tests {
             Directory.CreateDirectory(tempDir);
             try {
                 File.WriteAllText(Path.Combine(tempDir, "index.html"), "<html><body>Index!</body></html>");
+                new HtAccessBuilder().AllowOnlyFiles("index.html").WriteTo(tempDir);
                 server.Http.MapDirectory("/site", tempDir);
 
                 Assert.IsTrue(server.Listen());
@@ -573,6 +575,39 @@ namespace SocketJack.Tests {
                 string body = await response.Content.ReadAsStringAsync();
                 Assert.IsTrue(body.Contains("Index!"));
 
+                server.StopListening();
+            } finally {
+                try { Directory.Delete(tempDir, true); } catch { }
+            }
+        }
+
+        [TestMethod]
+        public async Task Http_DirectoryZip_IncludesAuthorizedNestedFile() {
+            int port = NextPort();
+            using var server = CreateServer(port);
+            var tempDir = Path.Combine(Path.GetTempPath(), "SocketJackTestZip_" + port);
+            var nestedDir = Path.Combine(tempDir, "nested");
+            Directory.CreateDirectory(nestedDir);
+            try {
+                const string fixtureCredential = "fixture-user:fixture-password";
+                new HtAccessBuilder().AllowDirectoryListing().WriteTo(tempDir);
+                new HtAccessBuilder().RequireBasicAuth("Zip fixture", fixtureCredential).WriteTo(nestedDir);
+                File.WriteAllText(Path.Combine(nestedDir, "document.txt"), "expected document");
+                Assert.AreEqual(HtAccessResult.AuthRequired, HtAccessEvaluator.Evaluate(nestedDir, "document.txt", "127.0.0.1", null, out _, out _));
+                server.Http.MapDirectory("/files", tempDir);
+                Assert.IsTrue(server.Listen());
+
+                using var httpClient = new System.Net.Http.HttpClient();
+                httpClient.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue(
+                    "Basic", Convert.ToBase64String(Encoding.UTF8.GetBytes(fixtureCredential)));
+                using var response = await httpClient.GetAsync($"http://127.0.0.1:{port}/files?download=zip");
+                Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
+                using var stream = await response.Content.ReadAsStreamAsync();
+                using var archive = new ZipArchive(stream, ZipArchiveMode.Read);
+                var entry = archive.GetEntry("nested/document.txt");
+                Assert.IsNotNull(entry);
+                using var reader = new StreamReader(entry.Open());
+                Assert.AreEqual("expected document", await reader.ReadToEndAsync());
                 server.StopListening();
             } finally {
                 try { Directory.Delete(tempDir, true); } catch { }

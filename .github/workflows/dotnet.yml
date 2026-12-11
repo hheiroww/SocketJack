@@ -20,6 +20,7 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: |
+            11.0.101
             10.0.x
             8.0.x
       - name: Restore and audit dependencies
@@ -27,7 +28,9 @@ jobs:
       - name: Build library
         run: dotnet build SocketJack/SocketJack.csproj -c Release --no-restore -p:BuildPackage=false
       - name: Verify security and package boundaries
-        run: dotnet test SocketJack.Tests/SocketJack.Tests.csproj -c Release -p:BuildPackage=false
+        run: |
+          dotnet test SocketJack.Tests/SocketJack.Tests.csproj -c Release -f net8.0 -p:BuildPackage=false
+          dotnet test SocketJack.Tests/SocketJack.Tests.csproj -c Release -f net11.0 -p:BuildPackage=false
       - name: Verify browser surface interop
         run: node --test SocketJack.Tests/SurfaceCodec.browser.test.mjs
       - name: Verify reliable transport and codec
@@ -48,6 +51,7 @@ jobs:
     - uses: actions/setup-dotnet@v4
       with:
         dotnet-version: |
+          11.0.101
           10.0.x
           8.0.x
     - name: Validate release date and unused package version

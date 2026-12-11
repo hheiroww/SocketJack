@@ -1268,17 +1268,18 @@ namespace SocketJack.Net {
                 }
 
                 // Evaluate .htaccess access rules before serving any content.
-                string resolvedFileName = Path.GetFileName(fullPath);
-                string htDir = Directory.Exists(fullPath) ? fullPath : Path.GetDirectoryName(fullPath);
+                bool isDirectory = Directory.Exists(fullPath);
+                string resolvedFileName = isDirectory ? null : Path.GetFileName(fullPath);
+                string htDir = isDirectory ? fullPath : Path.GetDirectoryName(fullPath);
                 accessResult = HtAccessEvaluator.Evaluate(htDir, resolvedFileName, clientIp, authHeader, out authRealm, out extraHeaders);
                 if (accessResult != HtAccessResult.Allowed)
                     return true;
 
                 // If path points to a directory, try common index files
-                if (Directory.Exists(fullPath)) {
+                if (isDirectory) {
                     bool directoryListingAllowed = IsDirectoryListingAllowed(fullPath);
                     if (downloadDirectoryZip && directoryListingAllowed) {
-                        fileBytes = CreateDirectoryZipBytes(fullPath);
+                        fileBytes = CreateDirectoryZipBytes(fullPath, clientIp, authHeader);
                         contentType = "application/zip";
                         fileName = MakeSafeDownloadFileName((new DirectoryInfo(fullPath)).Name, "directory") + ".zip";
                         try { lastModifiedUtc = Directory.GetLastWriteTimeUtc(fullPath); } catch { }
@@ -1301,6 +1302,10 @@ namespace SocketJack.Net {
                         }
                         continue;
                     }
+
+                    accessResult = HtAccessEvaluator.Evaluate(htDir, Path.GetFileName(fullPath), clientIp, authHeader, out authRealm, out extraHeaders);
+                    if (accessResult != HtAccessResult.Allowed)
+                        return true;
                 }
 
                 if (!File.Exists(fullPath))
@@ -1359,26 +1364,41 @@ namespace SocketJack.Net {
                      zip.Equals("true", StringComparison.OrdinalIgnoreCase)));
         }
 
-        private static byte[] CreateDirectoryZipBytes(string localDirectory) {
+        private static byte[] CreateDirectoryZipBytes(string localDirectory, string clientIp, string authHeader) {
             using (var memory = new MemoryStream()) {
                 using (var archive = new ZipArchive(memory, ZipArchiveMode.Create, leaveOpen: true)) {
                     string root = Path.GetFullPath(localDirectory).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
-                    var enumeration = new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint };
-                    foreach (string filePath in Directory.EnumerateFiles(localDirectory, "*", enumeration)) {
-                        string name = Path.GetFileName(filePath);
-                        if (name.Equals(".htaccess", StringComparison.OrdinalIgnoreCase))
-                            continue;
+                    var enumeration = new EnumerationOptions { AttributesToSkip = FileAttributes.ReparsePoint };
+                    var pending = new Stack<string>();
+                    pending.Push(localDirectory);
 
-                        string fullPath = Path.GetFullPath(filePath);
-                        if (!IsPathInsideRoot(fullPath, root) || !IsUnlinkedPath(fullPath))
-                            continue;
+                    while (pending.Count > 0) {
+                        string directory = pending.Pop();
+                        foreach (string path in Directory.EnumerateFileSystemEntries(directory, "*", enumeration)) {
+                            string name = Path.GetFileName(path);
+                            if (name.Equals(".htaccess", StringComparison.OrdinalIgnoreCase))
+                                continue;
 
-                        string relative = fullPath.Substring(root.Length).Replace(Path.DirectorySeparatorChar, '/').Replace(Path.AltDirectorySeparatorChar, '/');
-                        relative = NormalizeZipEntryName(relative);
-                        ZipArchiveEntry entry = archive.CreateEntry(relative, CompressionLevel.Fastest);
-                        using (Stream input = OpenSharedReadStream(fullPath))
-                        using (Stream output = entry.Open())
-                            input.CopyTo(output);
+                            string fullPath = Path.GetFullPath(path);
+                            if (!IsPathInsideRoot(fullPath, root) || !IsUnlinkedPath(fullPath))
+                                continue;
+
+                            if (Directory.Exists(fullPath)) {
+                                if (HtAccessEvaluator.Evaluate(fullPath, null, clientIp, authHeader, out _, out _) == HtAccessResult.Allowed)
+                                    pending.Push(fullPath);
+                                continue;
+                            }
+
+                            if (HtAccessEvaluator.Evaluate(directory, name, clientIp, authHeader, out _, out _) != HtAccessResult.Allowed)
+                                continue;
+
+                            string relative = fullPath.Substring(root.Length).Replace(Path.DirectorySeparatorChar, '/').Replace(Path.AltDirectorySeparatorChar, '/');
+                            relative = NormalizeZipEntryName(relative);
+                            ZipArchiveEntry entry = archive.CreateEntry(relative, CompressionLevel.Fastest);
+                            using (Stream input = OpenSharedReadStream(fullPath))
+                            using (Stream output = entry.Open())
+                                input.CopyTo(output);
+                        }
                     }
                 }
 
@@ -3034,7 +3054,7 @@ namespace SocketJack.Net {
                     connectTask.GetAwaiter().GetResult();
                     Stream upstreamStream = upstream.GetStream();
                     if (target.UseHttps) {
-                        var ssl = new System.Net.Security.SslStream(upstreamStream, false, (sender, cert, chain, errors) => true);
+                        var ssl = new System.Net.Security.SslStream(upstreamStream, false);
                         ssl.AuthenticateAsClient(target.Host);
                         upstreamStream = ssl;
                     }
