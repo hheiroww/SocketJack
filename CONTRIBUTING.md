@@ -13,4 +13,4 @@ Both libraries use the same release version. After packing, run `pwsh -File tool
 
 ## Paid Unity asset
 
-Keep the paid SocketJack Unity product and all its modules in the private product repository. Distribute the product through the Unity Asset Store. Exclude its source and packages from public branches, tags, release archives, Actions artifacts, and package registries. `pwsh -File tools/Verify-PublicReleaseSource.ps1` checks the current commit for the known paid Unity paths before public packaging.
+Keep the paid SocketJack Unity product and all its modules in the private product repository. Distribute the product through the Unity Asset Store. Exclude its source and packages from public branches, tags, release archives, Actions artifacts, and package registries. `pwsh -File tools/Verify-PublicReleaseSource.ps1` checks that the current commit excludes Unity product and legacy helper paths before public packaging.

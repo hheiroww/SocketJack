@@ -1,5 +1,10 @@
 # SocketJack changelog
 
+## 2026.12.13.0
+
+- Remove the legacy SocketJack.Unity helper and its project references from the public source tree.
+- Reject the legacy helper alongside Unity product files during public release verification.
+
 ## 2026.10.24.1
 
 - Publish SocketJack and SocketJack.WPF together to NuGet, GitHub Packages, and a tagged GitHub Release.

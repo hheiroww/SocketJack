@@ -11,7 +11,7 @@
 [![Build & publish](https://github.com/hheiroww/SocketJack/actions/workflows/dotnet.yml/badge.svg)](https://github.com/hheiroww/SocketJack/actions/workflows/dotnet.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/hheiroww/SocketJack/blob/master/LICENSE)
 
-**📦 [Install](#-install) · ✨ [What's new](#-whats-new-in-202611160) · 🧭 [Features](#-feature-explorer) · 📚 [Documentation](#-documentation)**
+**📦 [Install](#-install) · ✨ [What's new](#-whats-new-in-202612130) · 🧭 [Features](#-feature-explorer) · 📚 [Documentation](#-documentation)**
 
 </div>
 
@@ -28,13 +28,13 @@ SocketJack is a .NET networking library for sending typed objects, hosting HTTP 
 ## 📦 Install
 
 ```powershell
-dotnet add package SocketJack --version 2026.12.10.0
+dotnet add package SocketJack --version 2026.12.13.0
 ```
 
 | Package | Target | Purpose |
 |---|---|---|
-| **[SocketJack](https://www.nuget.org/packages/SocketJack/2026.12.10)** | .NET 11, .NET Standard 2.1 | Core networking library · **2026.12.10.0** |
-| **[SocketJack.WPF](https://www.nuget.org/packages/SocketJack.WPF/2026.12.10)** | Windows / WPF on .NET 11, 10, or 8 | Live control capture and remote input · **2026.12.10.0** |
+| **[SocketJack](https://www.nuget.org/packages/SocketJack/2026.12.13)** | .NET 11, .NET Standard 2.1 | Core networking library · **2026.12.13.0** |
+| **[SocketJack.WPF](https://www.nuget.org/packages/SocketJack.WPF/2026.12.13)** | Windows / WPF on .NET 11, 10, or 8 | Live control capture and remote input · **2026.12.13.0** |
 
 <details>
 <summary><strong>🚀 First connection — typed TCP messages</strong></summary>
@@ -67,11 +67,13 @@ Keep the host application running while connections are in use. Use matching ser
 
 </details>
 
-## 🆕 What's new in 2026.12.10.0
+## 🆕 What's new in 2026.12.13.0
 
-Core and WPF include native .NET 11 builds. Static directory indexes and ZIP downloads enforce file access rules, and HTTPS reverse proxies validate upstream certificates using platform trust. This release updates the .NET Standard build's System.Text.Json dependency for CVE-2026-128145. Applications on .NET 10 or 11 should use the serviced runtime for their target, starting at 10.0.16 or 11.0.1 respectively. [Microsoft security advisory](https://github.com/dotnet/runtime/security/advisories/GHSA-jhxf-6qff-p2jg)
+The public source repository removes the legacy SocketJack.Unity helper.
 
 ### Previous releases
+
+SocketJack 2026.12.10 added native .NET 11 builds for Core and WPF. Static directory indexes and ZIP downloads enforce file access rules, and HTTPS reverse proxies validate upstream certificates using platform trust. That release updated the .NET Standard build's System.Text.Json dependency for CVE-2026-128145. Applications on .NET 10 or 11 should use the serviced runtime for their target, starting at 10.0.16 or 11.0.1 respectively. [Microsoft security advisory](https://github.com/dotnet/runtime/security/advisories/GHSA-jhxf-6qff-p2jg)
 
 FTP confines each session to its account root, enforces read and write permissions across file operations, and binds data connections to the control peer. Anonymous login requires opt-in. Explicit FTPS protects credentials and file transfers.
 
@@ -91,7 +93,7 @@ Hosts can register typed request handlers and fixed HTTPS or WSS connectors. Aut
 
 This release uses the date code **year.month.day.revision**. It includes the library features below; the install command above selects this exact version.
 
-Download the verified packages and SHA-256 checksums from [GitHub Releases](https://github.com/hheiroww/SocketJack/releases/tag/v2026.12.10.0), or browse both libraries in [GitHub Packages](https://github.com/hheiroww/SocketJack/packages).
+Download the verified packages and SHA-256 checksums from [GitHub Releases](https://github.com/hheiroww/SocketJack/releases/tag/v2026.12.13.0), or browse both libraries in [GitHub Packages](https://github.com/hheiroww/SocketJack/packages).
 
 `GetOnceAsync` and `SendOnceAsync` return a single response, including redirects, so applications can validate each destination before following it. Existing redirect-following methods keep their behavior.
 
