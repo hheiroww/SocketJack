@@ -10,7 +10,7 @@
 [![Build & publish](https://github.com/hheiroww/SocketJack/actions/workflows/dotnet.yml/badge.svg)](https://github.com/hheiroww/SocketJack/actions/workflows/dotnet.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/hheiroww/SocketJack/blob/master/LICENSE)
 
-**📦 [Install](#-install) · ✨ [What's new](#-whats-new-in-202612130) · 🧭 [Features](#-feature-explorer) · 📚 [Documentation](#-documentation)**
+**📦 [Install](#-install) · ✨ [What's new](#-whats-new-in-202612170) · 🧭 [Features](#-feature-explorer) · 📚 [Documentation](#-documentation)**
 
 
 ---
@@ -24,13 +24,13 @@ SocketJack is a .NET networking library for sending typed objects, hosting HTTP 
 ## 📦 Install
 
 ```powershell
-dotnet add package SocketJack --version 2026.12.13.0
+dotnet add package SocketJack --version 2026.12.17.0
 ```
 
 | Package | Target | Purpose |
 |---|---|---|
-| **[SocketJack](https://www.nuget.org/packages/SocketJack/2026.12.13)** | .NET 11, .NET Standard 2.1 | Core networking library · **2026.12.13.0** |
-| **[SocketJack.WPF](https://www.nuget.org/packages/SocketJack.WPF/2026.12.13)** | Windows / WPF on .NET 11, 10, or 8 | Companion package for live control capture and remote input · **2026.12.13.0** |
+| **[SocketJack](https://www.nuget.org/packages/SocketJack/2026.12.17)** | .NET 11, .NET Standard 2.1 | Core networking library · **2026.12.17.0** |
+| **[SocketJack.WPF](https://www.nuget.org/packages/SocketJack.WPF/2026.12.17)** | Windows / WPF on .NET 11, 10, or 8 | Companion package for live control capture and remote input · **2026.12.17.0** |
 
 ### 🚀 First connection — typed TCP messages
 
@@ -61,9 +61,22 @@ Console.ReadLine();
 Keep the host application running while connections are in use. Use matching serialization and compression settings on both endpoints.
 
 
-## 🆕 What's new in 2026.12.13.0
+## 🆕 What's new in 2026.12.17.0
 
-The public source repository removes the legacy SocketJack.Unity helper. Core and WPF include the native .NET 11 support and security updates from 2026.12.10.
+### Version Control
+
+Use `SocketJack.VersionControl.RevisionControl` to check a saved edit against the latest server revision. Each edit keeps the revision it started from and its own SHA-256 fingerprint.
+
+```csharp
+using SocketJack.VersionControl;
+
+bool changed = !RevisionControl.SameContent(baseHash, savedHash);
+RevisionState state = RevisionControl.Compare(baseRevision, latestRevision, changed);
+```
+
+An **Edited** copy can be submitted with a single-line description from `NormalizeDescription`. A **Behind** copy can sync directly. For **Diverged**, preserve the local edit and let the user compare both versions. Pass a null latest revision when offline. If the local base is ahead of the server, check the source before proceeding.
+
+On the server, authorize the request and call `CanCommit` against the current revision inside the write transaction. Use revision zero when creating a resource. Before advancing a local base, verify the returned content and call `VerifyReceipt` with the resource ID and original revision. Only accept an unchanged receipt when the server confirms a content match.
 
 ### Previous releases
 
@@ -79,7 +92,7 @@ Hosts can register typed request handlers and fixed HTTPS or WSS connectors. Aut
 
 This release uses the date code **year.month.day.revision**. It includes the library features below; the install command above selects this exact version.
 
-Download the verified packages and SHA-256 checksums from [GitHub Releases](https://github.com/hheiroww/SocketJack/releases/tag/v2026.12.13.0), or browse both libraries in [GitHub Packages](https://github.com/hheiroww/SocketJack/packages).
+Download the verified packages and SHA-256 checksums from [GitHub Releases](https://github.com/hheiroww/SocketJack/releases/tag/v2026.12.17.0), or browse both libraries in [GitHub Packages](https://github.com/hheiroww/SocketJack/packages).
 
 `GetOnceAsync` and `SendOnceAsync` return a single response, including redirects, so applications can validate each destination before following it. Existing redirect-following methods keep their behavior.
 

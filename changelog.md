@@ -1,5 +1,9 @@
 # SocketJack changelog
 
+## 2026.12.17.0
+
+- Add Version Control to Core and WPF with edit comparisons, commit descriptions and checks for stale writes and incorrect receipts.
+
 ## 2026.12.13.0
 
 - Remove the legacy SocketJack.Unity helper and its project references from the public source tree.

@@ -35,12 +35,12 @@
     <Title>SocketJack</Title>
     <IsPackable>True</IsPackable>
     <Company>JackOfFates</Company>
-    <Version>2026.12.13.0</Version>
+    <Version>2026.12.17.0</Version>
     <BuildPackage>true</BuildPackage>
     <NeutralLanguage>en-001</NeutralLanguage>
     <IncludeSymbols>False</IncludeSymbols>
     <ImportedNamespaces>System.Text.Json=False,System.Text.Json.Serialization=False,Microsoft.VisualBasic=True,System=True,System.Collections=True,System.Collections.Generic=True,System.Diagnostics=True,System.Linq=True,System.Xml.Linq=True,System.Threading.Tasks=True,SocketJack=True</ImportedNamespaces>
-    <PackageReleaseNotes>Removes the legacy SocketJack.Unity helper from the public source repository. Includes the .NET 11 support and security updates from 2026.12.10.</PackageReleaseNotes>
+    <PackageReleaseNotes>Adds Version Control for comparing saved edits, validating commit descriptions and checking revision conflicts and receipts.</PackageReleaseNotes>
     <PackageProjectUrl>https://www.nuget.org/packages/SocketJack.WPF/</PackageProjectUrl>
     <PackageIcon>SocketJackWpfIcon.png</PackageIcon>
     <PackageReadmeFile>Readme.md</PackageReadmeFile>
@@ -287,6 +287,7 @@
     <Compile Include="..\SocketJack\Compression\GZip2Compression.cs" Link="Compression\GZip2Compression.cs" />
     <Compile Include="..\SocketJack\Compression\ICompression.cs" Link="Compression\ICompression.cs" />
     <Compile Include="..\SocketJack\HtmlPageResources.cs" Link="HtmlPageResources.cs" />
+    <Compile Include="..\SocketJack\VersionControl.cs" Link="VersionControl.cs" />
     <Compile Include="..\SocketJack\Extensions\ArrayExtensions.cs" Link="Extensions\ArrayExtensions.cs" />
     <Compile Include="..\SocketJack\Extensions\ByteExtensions.cs" Link="Extensions\ByteExtensions.cs" />
     <Compile Include="..\SocketJack\Extensions\ConcurrentBagExtensions.cs" Link="Extensions\ConcurrentBagExtensions.cs" />
