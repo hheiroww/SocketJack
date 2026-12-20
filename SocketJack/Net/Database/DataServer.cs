@@ -284,6 +284,7 @@ namespace SocketJack.Net.Database {
         /// Default is <see langword="true"/> so data is not readable at a glance.
         /// </summary>
         public bool EnablePayloadEncryption { get; set; } = true;
+        internal bool RequireEncryptedPayload { get; set; }
 
         #endregion
 
@@ -1222,14 +1223,18 @@ namespace SocketJack.Net.Database {
 
         private async Task<string> ReadPersistedTextAsync(string path, CancellationToken cancellationToken, string expectedPersistedHash = null) {
             string text = await ReadVerifiedTextAsync(path, cancellationToken, expectedPersistedHash).ConfigureAwait(false);
+            if (RequireEncryptedPayload && (string.IsNullOrWhiteSpace(text) || !text.StartsWith(EncryptedPayloadHeader, StringComparison.Ordinal)))
+                throw new InvalidDataException("This database requires encrypted storage.");
             if (string.IsNullOrWhiteSpace(text))
                 return "";
 
             if (!text.StartsWith(EncryptedPayloadHeader, StringComparison.Ordinal))
                 return text;
 
-            if (!TryDecryptPayload(text, out string decryptedText))
+            if (!TryDecryptPayload(text, out string decryptedText)) {
+                if (RequireEncryptedPayload) throw new InvalidDataException("Could not read encrypted storage.");
                 return text;
+            }
 
             return decryptedText;
         }
