@@ -148,6 +148,15 @@ namespace SocketJack.Net {
         private readonly RtmpDelegateHandler _rtmpDelegateHandler = new RtmpDelegateHandler();
         private SocketJack.Net.Database.SqlAdminPanel _sqlAdminPanel;
         private SocketJack.Net.Database.AdminSuite _adminSuite;
+        private readonly object _adminGate = new object();
+        private bool _hostingAdmin;
+        internal void ClaimHostingAdmin() {
+            lock (_adminGate) {
+                if (_hostingAdmin || _adminSuite != null)
+                    throw new InvalidOperationException("An administration console already owns /Admin.");
+                _hostingAdmin = true;
+            }
+        }
 
         #endregion
 
@@ -259,15 +268,18 @@ namespace SocketJack.Net {
         public bool AdminSuiteEnabled {
             get => _adminSuite != null;
             set {
-                if (value && _adminSuite == null) {
-                    GetOrCreateDataServer();
-                    if (!SqlAdminPanelEnabled)
-                        SqlAdminPanelEnabled = true;
-                    _adminSuite = new SocketJack.Net.Database.AdminSuite(this);
-                    _adminSuite.Register();
-                } else if (!value && _adminSuite != null) {
-                    _adminSuite.Unregister();
-                    _adminSuite = null;
+                lock (_adminGate) {
+                    if (value && _hostingAdmin) throw new InvalidOperationException("The hosting console already owns /Admin.");
+                    if (value && _adminSuite == null) {
+                        GetOrCreateDataServer();
+                        if (!SqlAdminPanelEnabled)
+                            SqlAdminPanelEnabled = true;
+                        _adminSuite = new SocketJack.Net.Database.AdminSuite(this);
+                        _adminSuite.Register();
+                    } else if (!value && _adminSuite != null) {
+                        _adminSuite.Unregister();
+                        _adminSuite = null;
+                    }
                 }
             }
         }
