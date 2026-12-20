@@ -241,11 +241,26 @@ public sealed class WindowsModuleLauncher : IModuleWorkerLauncher
             {
                 var sid = new SidAndAttributes { Sid = Marshal.ReadIntPtr(user) };
                 if (Sid(sid.Sid) != expected) throw new UnauthorizedAccessException("Worker account SID mismatch.");
-                // Disable maximum privileges and require write access for the worker SID itself.
-                Check(CreateRestrictedToken(token, 0x1 | 0x8, 0, IntPtr.Zero, 0, IntPtr.Zero, 1, ref sid, out var result));
-                return result;
+                return RestrictWrites(token, sid);
             }
             finally { Marshal.FreeHGlobal(user); }
+        }
+
+        private static SafeFileHandle RestrictWrites(SafeHandle token, SidAndAttributes user)
+        {
+            // Windows uses World in the restricting list of a restricted service.
+            // The .NET host needs it to initialize shared runtime objects. A write
+            // must still pass the original token and this second access check.
+            // Never grant Everyone write access on a protected deployment path.
+            Check(ConvertStringSidToSidW("S-1-1-0", out var world));
+            try
+            {
+                var restricting = new[] { user, new SidAndAttributes { Sid = world } };
+                Check(CreateRestrictedToken(token, 0x1 | 0x8, 0, IntPtr.Zero, 0, IntPtr.Zero,
+                    restricting.Length, restricting, out var result));
+                return result;
+            }
+            finally { LocalFree(world); }
         }
 
         internal static ProcessInfo StartSuspended(SafeHandle token, string executable, StringBuilder command,
@@ -273,9 +288,16 @@ public sealed class WindowsModuleLauncher : IModuleWorkerLauncher
                             Output = handles[1], Error = handles[2], Attributes = attributes
                         };
                         // Suspended until job ownership is established. The only inherited handles are stdio.
-                        Check(CreateProcessAsUserW(token, executable, command, IntPtr.Zero, IntPtr.Zero, true,
-                            0x08000000 | 0x00080000 | 0x400 | 0x4, environment, directory, ref startup, out var info));
-                        return info;
+                        // An explicit empty string lets Windows select the worker's own
+                        // window station. Null can inherit an inaccessible service desktop.
+                        startup.Desktop = Marshal.StringToHGlobalUni(string.Empty);
+                        try
+                        {
+                            Check(CreateProcessAsUserW(token, executable, command, IntPtr.Zero, IntPtr.Zero, true,
+                                0x08000000 | 0x00080000 | 0x400 | 0x4, environment, directory, ref startup, out var info));
+                            return info;
+                        }
+                        finally { Marshal.FreeHGlobal(startup.Desktop); }
                     }
                     finally { Marshal.FreeHGlobal(list); }
                 }
@@ -325,6 +347,8 @@ public sealed class WindowsModuleLauncher : IModuleWorkerLauncher
         private static extern bool GetTokenInformation(SafeHandle token, int kind, IntPtr info, int size, out int required);
         [DllImport("advapi32", SetLastError = true, ExactSpelling = true)]
         private static extern bool ConvertSidToStringSidW(IntPtr sid, out IntPtr text);
+        [DllImport("advapi32", SetLastError = true, CharSet = CharSet.Unicode, ExactSpelling = true)]
+        private static extern bool ConvertStringSidToSidW(string text, out IntPtr sid);
         [DllImport("kernel32")]
         private static extern IntPtr LocalFree(IntPtr memory);
         [DllImport("kernel32")]
@@ -333,7 +357,7 @@ public sealed class WindowsModuleLauncher : IModuleWorkerLauncher
         private static extern bool OpenProcessToken(IntPtr process, int access, out SafeFileHandle token);
         [DllImport("advapi32", SetLastError = true)]
         private static extern bool CreateRestrictedToken(SafeHandle token, int flags, int disableCount, IntPtr disabled,
-            int deleteCount, IntPtr deleted, int restrictCount, ref SidAndAttributes restricting, out SafeFileHandle restricted);
+            int deleteCount, IntPtr deleted, int restrictCount, [In] SidAndAttributes[] restricting, out SafeFileHandle restricted);
         [DllImport("kernel32", SetLastError = true, ExactSpelling = true)]
         internal static extern SafeFileHandle CreateJobObjectW(IntPtr attrs, [MarshalAs(UnmanagedType.LPWStr)] string? name);
         [DllImport("kernel32", SetLastError = true)]
