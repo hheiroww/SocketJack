@@ -24,13 +24,13 @@ SocketJack is a .NET networking library for sending typed objects, hosting HTTP 
 ## 📦 Install
 
 ```powershell
-dotnet add package SocketJack --version 2026.12.19.1
+dotnet add package SocketJack --version 2026.12.19.2
 ```
 
 | Package | Target | Purpose |
 |---|---|---|
-| **[SocketJack](https://www.nuget.org/packages/SocketJack/2026.12.19.1)** | .NET 11, .NET Standard 2.1 | Core networking library · **2026.12.19.1** |
-| **[SocketJack.WPF](https://www.nuget.org/packages/SocketJack.WPF/2026.12.19.1)** | Windows / WPF on .NET 11, 10, or 8 | Companion package for live control capture and remote input · **2026.12.19.1** |
+| **[SocketJack](https://www.nuget.org/packages/SocketJack/2026.12.19.2)** | .NET 11, .NET Standard 2.1 | Core networking library · **2026.12.19.2** |
+| **[SocketJack.WPF](https://www.nuget.org/packages/SocketJack.WPF/2026.12.19.2)** | Windows / WPF on .NET 11, 10, or 8 | Companion package for live control capture and remote input · **2026.12.19.2** |
 
 ### 🚀 First connection — typed TCP messages
 
@@ -61,7 +61,11 @@ Console.ReadLine();
 Keep the host application running while connections are in use. Use matching serialization and compression settings on both endpoints.
 
 
-## 🆕 What's new in 2026.12.19.1
+## 🆕 What's new in 2026.12.19.2
+
+[Windows worker hosting](https://github.com/hheiroww/SocketJack/blob/master/docs/website-hosting.md) now lets Windows select a window station for the worker and permits .NET to initialize shared runtime objects. Review file permissions before upgrading. The worker's restricting list includes the World SID, so remove Everyone write grants from protected files and their parent directories.
+
+### 2026.12.19.1
 
 [Server-rendered SJX pages](https://github.com/hheiroww/SocketJack/blob/master/docs/sjx-pages.md) use registered handlers and a per-account cache loaded from an encrypted database at startup.
 
@@ -98,7 +102,7 @@ Hosts can register typed request handlers and fixed HTTPS or WSS connectors. Aut
 
 This release uses the date code **year.month.day.revision**. It includes the library features below; the install command above selects this exact version.
 
-Download the verified packages and SHA-256 checksums from [GitHub Releases](https://github.com/hheiroww/SocketJack/releases/tag/v2026.12.19.1), or browse both libraries in [GitHub Packages](https://github.com/hheiroww/SocketJack/packages).
+Download the verified packages and SHA-256 checksums from [GitHub Releases](https://github.com/hheiroww/SocketJack/releases/tag/v2026.12.19.2), or browse both libraries in [GitHub Packages](https://github.com/hheiroww/SocketJack/packages).
 
 `GetOnceAsync` and `SendOnceAsync` return a single response, including redirects, so applications can validate each destination before following it. Existing redirect-following methods keep their behavior.
 
