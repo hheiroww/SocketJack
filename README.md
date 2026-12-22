@@ -278,6 +278,23 @@ Generate after registering routes. Review generated contracts whenever the serve
 
 TCP suits ordered streams and general application traffic. Ordinary UDP suits discovery and lightweight updates where applications tolerate loss. Select reliable UDP explicitly when you need its session delivery semantics.
 
+**Smoothing remote positions in source builds**
+
+Use one `SocketJack.Net.PositionSmoother2D` per remote pointer. Record packet arrivals and sample each display frame with the same local monotonic clock.
+
+```csharp
+var path = new SocketJack.Net.PositionSmoother2D(snapDistance: 250);
+var clock = System.Diagnostics.Stopwatch.StartNew();
+
+void Received(long sequence, double x, double y) =>
+    path.Observe(sequence, clock.Elapsed.TotalMilliseconds, x, y);
+
+bool Frame(out double x, out double y) =>
+    path.TrySample(clock.Elapsed.TotalMilliseconds, out x, out y);
+```
+
+The default settings interpolate 50 ms behind arrivals, predict up to 50 ms ahead of the last packet and halve the remaining visual error every 24 ms. After a pause, the pointer settles at the last reported position. Set the snap distance in the same units as the coordinates. Reset the path on reconnect or when switching coordinate spaces. Use the original packet coordinates for input actions.
+
 </details>
 
 <details>
