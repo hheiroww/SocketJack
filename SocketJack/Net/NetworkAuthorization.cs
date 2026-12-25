@@ -12,7 +12,7 @@ namespace SocketJack.Net {
     [AttributeUsage(AttributeTargets.Class | AttributeTargets.Struct, Inherited = true)]
     public sealed class AdministrativeMessageAttribute : Attribute { }
 
-    /// <summary>Server-owned policy. Register anonymous login DTOs explicitly; registering a callback does not grant access.</summary>
+    /// <summary>Locally owned policy. Administrative messages require an authenticated administrator and explicit approval on both clients and servers.</summary>
     public sealed class NetworkAuthorizationOptions {
         /// <summary>Require authentication for application messages. Default true. False allows ordinary data only;
         /// administrative commands and peer operations still require authentication and explicit authorization.</summary>
@@ -61,23 +61,26 @@ namespace SocketJack.Net {
         public ClaimsPrincipal AuthenticatedPrincipal {
             get {
                 var state = Volatile.Read(ref authentication);
-                return state != null && state.Expires > DateTimeOffset.UtcNow && !Closed && !Closing
+                return state != null && state.Expires > DateTimeOffset.UtcNow && !Closed && !Closing && HasAuthenticatedEncryption
                     ? new ClaimsPrincipal(state.Principal.Identities.Select(i => new ClaimsIdentity(i))) : null;
             }
         }
         [System.Text.Json.Serialization.JsonIgnore]
         public bool IsAuthenticated => AuthenticatedPrincipal?.Identity?.IsAuthenticated == true;
-        private bool hostedEncryptedTransport;
-        public bool HasAuthenticatedEncryption => (SslStream?.IsAuthenticated == true && SslStream.IsEncrypted) || (HostedStream != null && hostedEncryptedTransport);
+        private volatile bool hostedEncryptedTransport;
+        public bool HasAuthenticatedEncryption => HostedStream != null
+            ? hostedEncryptedTransport && EndPoint?.Address != null && System.Net.IPAddress.IsLoopback(EndPoint.Address)
+            : SslStream?.IsAuthenticated == true && SslStream.IsEncrypted;
         /// <summary>Explicit host-adapter opt-in after HTTPS is verified by a trusted local TLS terminator.
         /// This state is never read from serialized messages or peer metadata.</summary>
         public void SetHostedEncryptedTransport(bool verifiedHttps) {
             if (HostedStream == null || EndPoint?.Address == null || !System.Net.IPAddress.IsLoopback(EndPoint.Address))
                 throw new InvalidOperationException("Hosted TLS trust requires a local host-adapter stream.");
             hostedEncryptedTransport = verifiedHttps;
+            if (!verifiedHttps) ClearAuthentication();
         }
 
-        /// <summary>Call only after the server has verified credentials or a client certificate. Requires encrypted TLS.
+        /// <summary>Call only after verifying the remote identity and its roles locally. Requires encrypted TLS.
         /// Never copy roles or an authentication flag from a DTO, peer metadata, or DLL claims. UDP has no authenticated channel.</summary>
         public void SetAuthenticatedPrincipal(ClaimsPrincipal principal, DateTimeOffset expiresUtc) {
             if (principal?.Identity?.IsAuthenticated != true || expiresUtc <= DateTimeOffset.UtcNow ||
@@ -116,6 +119,18 @@ namespace SocketJack.Net {
             if (type == null || type == typeof(Wrapper)) throw Denied();
             if (connection?.Compatibility != null && !connection.Compatibility.Supports(type)) throw Denied();
             var policy = socket.Options.Authorization;
+            // Clients also receive privileged messages. A matching contract or a
+            // trusted transport alone cannot confer administrator authority.
+            if (policy.IsAdministrative(type)) {
+                // Marking a protocol control as administrative must never replace
+                // its separate redirect, control or reassembly checks.
+                if (Control(type) || type == typeof(PeerRedirect) || type == typeof(Segment)) throw Denied();
+                Authenticated(connection);
+                if (connection.AuthenticatedPrincipal?.IsInRole("Administrator") != true ||
+                    !Permit(policy.AuthorizeMessage, new NetworkAuthorizationContext(connection, type)) ||
+                    connection.AuthenticatedPrincipal?.IsInRole("Administrator") != true) throw Denied();
+                return;
+            }
             if (!IsServer(socket)) return;
             if (connection == null) throw Denied();
             // These envelopes have fixed inert fields; their reassembled/forwarded payload is separately authorized.
@@ -131,13 +146,10 @@ namespace SocketJack.Net {
                 if (!socket.Options.UsePeerToPeer || !Permit(policy.AuthorizePeerControl, context)) throw Denied();
                 return;
             }
-            if (policy.IsAdministrative(type)) {
-                Authenticated(connection);
-                if (!connection.AuthenticatedPrincipal.IsInRole("Administrator") || !Permit(policy.AuthorizeMessage, context)) throw Denied();
-            } else {
-                if (policy.RequireAuthentication && !policy.AnonymousMessageTypes.Contains(type)) Authenticated(connection);
-                if (policy.AuthorizeMessage != null && !Permit(policy.AuthorizeMessage, context)) throw Denied();
-            }
+            bool authenticatedOnly = policy.RequireAuthentication && !policy.AnonymousMessageTypes.Contains(type);
+            if (authenticatedOnly) Authenticated(connection);
+            if (policy.AuthorizeMessage != null && !Permit(policy.AuthorizeMessage, context)) throw Denied();
+            if (authenticatedOnly && policy.AuthorizeMessage != null) Authenticated(connection);
         }
         internal static void BeforeMaterialization(ISocket socket, Type type) {
             var scope = current.Value;
@@ -149,9 +161,13 @@ namespace SocketJack.Net {
             // PeerAction is an inert enum inside the authorized Identifier envelope. Treating
             // that field as another control message rejects even a server's initial identity.
             if (!root && (type == typeof(Wrapper) || type == typeof(PeerRedirect) || type == typeof(Segment) || (Control(type) && type != typeof(PeerAction)))) throw Denied();
+            // Privileged contracts must have their own dispatch boundary, so
+            // revocation cannot be missed by dispatching an ordinary parent.
+            bool administrative = socket.Options.Authorization.IsAdministrative(type);
+            if (administrative && (!root || scope == null || !ReferenceEquals(scope.socket, socket))) throw Denied();
             if (scope == null || !ReferenceEquals(scope.socket, socket)) return;
-            if (scope.redirect && (socket.Options.Authorization.IsAdministrative(type) || Control(type) || type == typeof(Segment))) throw Denied();
-            if (socket.Options.Authorization.IsAdministrative(type)) RequireType(socket, scope.connection, type);
+            if (scope.redirect && (administrative || Control(type) || type == typeof(Segment))) throw Denied();
+            if (administrative) RequireType(socket, scope.connection, type);
         }
         internal static void RequireRedirect(ISocket socket, string typeName, string recipient) {
             var scope = current.Value;

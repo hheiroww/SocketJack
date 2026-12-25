@@ -479,6 +479,7 @@ namespace SocketJack.Net {
                     var body = InboundMessageDecoder.Read(this, connection, request.BodyBytes, expectedType: typeof(T));
                     if (!(body is T)) throw InboundMessageSecurity.Denied();
                     typed = (T)body;
+                    InboundMessageSecurity.BeforeDispatch(this, connection, typed, typeof(T));
                 } catch {
                     // Invalid manifests, types and malformed payloads all terminate the client.
                     connection?.Close(this, DisconnectionReason.Unknown);
@@ -536,6 +537,7 @@ namespace SocketJack.Net {
                     var body = InboundMessageDecoder.Read(this, connection, request.BodyBytes, expectedType: typeof(T));
                     if (!(body is T)) throw InboundMessageSecurity.Denied();
                     typed = (T)body;
+                    InboundMessageSecurity.BeforeDispatch(this, connection, typed, typeof(T));
                 } catch {
                     // Invalid manifests, types and malformed payloads all terminate the client.
                     connection?.Close(this, DisconnectionReason.Unknown);

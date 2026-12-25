@@ -93,6 +93,14 @@ server.RegisterCallback<LoginRequest>(e => {
 
 Mark command DTOs `[AdministrativeMessage]` or register them in `AdministrativeMessageTypes`. Such messages require both an authenticated `Administrator` role and an explicit successful `AuthorizeMessage` callback before deserialization. Roles must originate in the account store. Remote CLR reflection invocation is disabled, including for an administrator.
 
+Both clients and servers enforce this rule. A client that accepts privileged operations must verify the server identity and establish a local, expiring principal for that connection. Send privileged messages as top-level contracts. They cannot be nested in ordinary data, collections or redirects. Keep protocol controls separate from the administrative type list. Replacing the transport or withdrawing hosted HTTPS trust clears the principal.
+
+Keep authorization callbacks free of side effects. SocketJack may call them several times, including immediately before typed HTTP and host-specific handlers run. Check resource ownership and operation-specific permissions in the handler before performing work. Applications must explicitly mark privileged contracts. SocketJack cannot infer the effects of an ordinary callback.
+
+The receive policy checks public fields when enabled, members opted in with `JsonInclude`, and inherited typed collection elements. Untyped collections and inbound runtime types are refused. A nonpublic setter needs `JsonInclude`. Use inert data contracts and trusted local converters. A permitted constructor, setter or converter still runs with application privileges.
+
+`InboundAuthorityTests` and `InboundGraphPolicyTests` use in-memory counters to check denials and successful delivery. `AuthorizationTests` and `SafeModeTests` also exercise local transport handshakes, identity revocation, typed routes and redirect authorization.
+
 Peer redirects additionally require `UsePeerToPeer`, authenticated TLS, and `AuthorizePeerRedirect`; check `context.Recipient` as well as the type and identity. The server replaces the claimed sender with its own connection ID. Administrative/control envelopes cannot be embedded in redirected payloads. Peer identity/control messages require `AuthorizePeerControl`, which defaults to denial. Reliable UDP is not an authenticated channel and cannot carry these privileged operations. Setting `SafeMode = false` does not disable authentication or peer authorization.
 
 For intentionally public data, add an exact type to `AnonymousMessageTypes`. `RequireAuthentication = false` permits ordinary anonymous application data but still denies privileged operations without authentication and policy. Do not enable anonymous command DTOs with side-effecting setters. Use explicit HTTP `Map<T>` routes for typed bodies; request gates run before decoding and the declared type must match the mapped DTO. Raw HTTP handlers implement their own request authentication.

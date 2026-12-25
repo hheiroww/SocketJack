@@ -191,6 +191,7 @@ namespace SocketJack.Serialization {
         private sealed class PropertyPlan {
             internal PropertyInfo Info;
             internal int Index;
+            internal bool IgnoreOnRead;
             internal Func<object, object> Get;
             internal Action<object, object> Set;
         }
@@ -200,6 +201,8 @@ namespace SocketJack.Serialization {
             var result = new PropertyPlan[properties.Length];
             for (int i = 0; i < properties.Length; i++) {
                 var p = properties[i]; var plan = new PropertyPlan { Info = p, Index = i }; result[i] = plan;
+                plan.IgnoreOnRead = DeserializationTypePolicy.IgnoredOnRead(p) || p.SetMethod?.IsStatic == true ||
+                    (p.SetMethod?.IsPublic == false && !p.IsDefined(typeof(System.Text.Json.Serialization.JsonIncludeAttribute), false));
                 if (p.GetIndexParameters().Length != 0) continue;
                 try {
                     var obj = Expression.Parameter(typeof(object)); var value = Expression.Parameter(typeof(object));
@@ -263,12 +266,15 @@ namespace SocketJack.Serialization {
             // runs after authorization, which may have changed the local approval policy.
             IsTypeAllowed(Type, sender, false);
             DeserializationTypePolicy.Validate(Type, sender);
-            if (Type.IsValueType || Type.IsArray || Type == typeof(string))
+            // Use the validated element contract for collections. Never populate collection
+            // implementation properties via the reflected DTO setter path.
+            if (Type.IsValueType || typeof(System.Collections.IEnumerable).IsAssignableFrom(Type))
                 return sender.Options.Serializer.GetValue(value, Type, true);
             if (sender.Options.Serializer is BinarySerializer prepared) prepared.Prepare(Type);
             var instance = FormatterServices.GetSafeUninitializedObject(Type);
             foreach (var property in Plans(Type)) {
                 try {
+                    if (property.IgnoreOnRead) continue;
                     // Check every property against the live policy, including read-only properties.
                     IsTypeAllowed(property.Info.PropertyType, sender);
                     if (property.Set == null) continue;
@@ -278,7 +284,10 @@ namespace SocketJack.Serialization {
                     if (v == null) continue;
                     if (v is Wrapper nested) {
                         if (nested.Type == null || nested.value == null) continue;
-                        v = nested.Unwrap(sender);
+                        Type nestedType = nested.GetValueType(sender);
+                        if (!property.Info.PropertyType.IsAssignableFrom(nestedType)) throw InboundMessageSecurity.Denied();
+                        InboundMessageSecurity.ValidateGraphType(sender, nestedType, false);
+                        v = nested.Unwrap(nestedType, sender);
                     }
                     if (property.Info.PropertyType.IsEnum && v.GetType() != property.Info.PropertyType)
                         v = Enum.ToObject(property.Info.PropertyType, v);

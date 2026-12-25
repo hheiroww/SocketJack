@@ -45,9 +45,26 @@ namespace SocketJack.Net {
             }
         }
         public NetworkStream _Stream = null;
-        public SslStream SslStream { get; set; }
+        public SslStream SslStream {
+            get => sslStream;
+            set {
+                if (ReferenceEquals(value, sslStream)) return;
+                ClearAuthentication();
+                sslStream = value;
+            }
+        }
+        private SslStream sslStream;
         /// <summary>Optional externally owned stream for an in-process HTTP upgrade.</summary>
-        public Stream HostedStream { get; set; }
+        public Stream HostedStream {
+            get => hostedStream;
+            set {
+                if (ReferenceEquals(value, hostedStream)) return;
+                hostedEncryptedTransport = false;
+                ClearAuthentication();
+                hostedStream = value;
+            }
+        }
+        private Stream hostedStream;
 
         public static readonly byte[] Terminator = new[] { (byte)192, (byte)128 };
         private static readonly TimeSpan OneSecond = TimeSpan.FromSeconds(1);
