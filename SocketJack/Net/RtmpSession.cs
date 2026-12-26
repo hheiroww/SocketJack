@@ -167,6 +167,7 @@ namespace SocketJack.Net {
         private sealed class ChunkCtx {
             public int Timestamp;
             public int TimestampDelta;
+            public bool ExtendedTimestamp;
             public int MsgLength;
             public byte MsgTypeId;
             public int MsgStreamId;
@@ -198,10 +199,11 @@ namespace SocketJack.Net {
                 _chunkCtx[csid] = ctx;
             }
 
+            int ts = ctx.TimestampDelta;
             if (fmt <= 2) {
-                int ts = (_buf[pos] << 16) | (_buf[pos + 1] << 8) | _buf[pos + 2];
+                ts = (_buf[pos] << 16) | (_buf[pos + 1] << 8) | _buf[pos + 2];
                 pos += 3;
-                if (fmt == 0) ctx.Timestamp = ts; else ctx.TimestampDelta = ts;
+                ctx.ExtendedTimestamp = ts == 0xFFFFFF;
             }
             if (fmt <= 1) {
                 ctx.MsgLength = (_buf[pos] << 16) | (_buf[pos + 1] << 8) | _buf[pos + 2];
@@ -214,18 +216,20 @@ namespace SocketJack.Net {
                 pos += 4;
             }
 
-            // Extended timestamp
-            bool extTs = (fmt == 0 && ctx.Timestamp == 0xFFFFFF) || (fmt != 0 && ctx.TimestampDelta == 0xFFFFFF);
-            if (extTs) {
+            // Type-3 continuations repeat the extended field of the original header.
+            if (ctx.ExtendedTimestamp) {
                 if (_bufLen < pos + 4) return false;
-                int ext = (_buf[pos] << 24) | (_buf[pos + 1] << 16) | (_buf[pos + 2] << 8) | _buf[pos + 3];
+                if (fmt != 3)
+                    ts = (_buf[pos] << 24) | (_buf[pos + 1] << 16) | (_buf[pos + 2] << 8) | _buf[pos + 3];
                 pos += 4;
-                if (fmt == 0) ctx.Timestamp = ext; else ctx.TimestampDelta = ext;
             }
 
-            // Start new message assembly when needed
-            if (ctx.Pending == null || ctx.Pending.Length >= ctx.MsgLength)
+            // Advance time once per message, even when a chunk spans TCP reads.
+            if (ctx.Pending == null || ctx.Pending.Length >= ctx.MsgLength) {
+                ctx.TimestampDelta = ts;
+                ctx.Timestamp = fmt == 0 ? ts : unchecked(ctx.Timestamp + ts);
                 ctx.Pending = new MemoryStream();
+            }
 
             int remaining = ctx.MsgLength - (int)ctx.Pending.Length;
             int chunkData = Math.Min(remaining, _inChunkSize);
@@ -238,11 +242,7 @@ namespace SocketJack.Net {
             if (ctx.Pending.Length >= ctx.MsgLength) {
                 var msgData = ctx.Pending.ToArray();
                 ctx.Pending = null;
-                // Compute absolute timestamp for this message
-                int absTs = ctx.Timestamp;
-                if (fmt != 0) absTs = ctx.Timestamp + ctx.TimestampDelta;
-                ctx.Timestamp = absTs;
-                HandleMessage(ctx.MsgTypeId, ctx.MsgStreamId, absTs, msgData);
+                HandleMessage(ctx.MsgTypeId, ctx.MsgStreamId, ctx.Timestamp, msgData);
             }
 
             return true;
